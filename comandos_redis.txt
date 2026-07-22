@@ -1,0 +1,92 @@
+# ==============================================================================
+# PROJETO: I Congresso de Cirurgia e Traumatologia Bucomaxilofacial - UFMG
+# ARQUIVO DE COMANDOS REDIS (Demonstração Prática)
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. HASH: Resumo Rápido de Entidade
+# Objetivo: Armazenar os dados de credenciamento rápido do participante para 
+# validação nas catracas do congresso sem precisar consultar o MongoDB.
+# ------------------------------------------------------------------------------
+HSET resumo:participante:105 nome "Dr. Marcos Silva" especialidade "CTBMF" status "credenciado"
+HSET resumo:participante:110 nome "Dra. Aline Souza" especialidade "Ortodontia" status "credenciado"
+
+# Consultando o perfil completo do Dr. Marcos Silva na entrada do evento:
+HGETALL resumo:participante:105
+
+
+# ------------------------------------------------------------------------------
+# 2. FLUXO DE CACHE (STRING COM TTL) E CACHE MISS/HIT
+# Objetivo: Armazenar as informações e vagas da oficina 2 ("Reconstrução de ATM")
+# por 5 minutos (300 segundos) para suportar picos de acessos no site.
+# ------------------------------------------------------------------------------
+# Passo A: Usuário acessa o site e o PHP tenta ler o cache da oficina 2
+GET cache:oficina:2
+# Resultado esperado: (nil) -> CACHE MISS! (A chave não existe na memória)
+
+# Passo B: O PHP vai ao MongoDB, busca os dados da oficina e salva no Redis com TTL de 300s
+SETEX cache:oficina:2 300 '{"titulo":"Reconstrução de ATM", "palestrante":"Dra. Juliana Costa", "vagas":0}'
+
+# Passo C: Um segundo usuário acessa a mesma página frações de segundo depois
+GET cache:oficina:2
+# Resultado esperado: '{"titulo":"Reconstrução de ATM", ...}' -> CACHE HIT! (Retorno imediato)
+
+# Passo D: Verificando o tempo restante (TTL) antes da chave expirar e sumir
+TTL cache:oficina:2
+# Resultado esperado: Um número inteiro positivo (ex: 295), indicando os segundos restantes.
+
+
+# ------------------------------------------------------------------------------
+# 3. SET: Valores Únicos (Prevenção de Inscrição Duplicada)
+# Objetivo: Garantir que um participante não ocupe duas vagas na mesma oficina.
+# O Set rejeita automaticamente inserções repetidas.
+# ------------------------------------------------------------------------------
+# Dr. Marcos tenta se inscrever na Oficina 1 (que tem vagas)
+SADD inscritos:oficina:1 "participante:105"
+# Retorna: (integer) 1 -> Sucesso!
+
+# Dr. Marcos clica duas vezes no botão por acidente
+SADD inscritos:oficina:1 "participante:105"
+# Retorna: (integer) 0 -> Falha! O Redis barrou a duplicidade na mesma hora.
+
+# Verificando todos os inscritos únicos na oficina
+SMEMBERS inscritos:oficina:1
+
+
+# ------------------------------------------------------------------------------
+# 4. LIST: Fila de Espera (FIFO - First In, First Out)
+# Objetivo: Como a Oficina 2 (Reconstrução de ATM) tem 0 vagas no cache, 
+# os interessados são colocados em uma fila de espera ordenada.
+# ------------------------------------------------------------------------------
+# Adicionando interessados no final da fila (pela esquerda)
+LPUSH fila:espera:oficina:2 "participante:105"
+LPUSH fila:espera:oficina:2 "participante:110"
+
+# Listando quem está na fila para o painel do site
+LRANGE fila:espera:oficina:2 0 -1
+
+# Uma vaga surgiu na Oficina 2! O sistema remove e convoca o mais antigo da fila (pela direita)
+RPOP fila:espera:oficina:2
+# Retorna: "participante:105" (Dr. Marcos Silva será notificado sobre a vaga)
+
+
+# ------------------------------------------------------------------------------
+# 5. SORTED SET: Ranking Dinâmico de Atividades
+# Objetivo: Manter um painel atualizado no site com as oficinas mais procuradas
+# baseando-se no número de inscrições e tentativas de fila de espera.
+# ------------------------------------------------------------------------------
+# Adicionando/Incrementando a popularidade (score) das oficinas
+ZINCRBY ranking:oficinas_populares 145 "oficina:1"
+ZINCRBY ranking:oficinas_populares 210 "oficina:2"
+ZINCRBY ranking:oficinas_populares 80 "oficina:3"
+ZINCRBY ranking:oficinas_populares 190 "oficina:4"
+
+# A Oficina 2 recebeu mais 5 pessoas na fila de espera agora mesmo
+ZINCRBY ranking:oficinas_populares 5 "oficina:2"
+
+# Consultando o Top 3 das atividades mais quentes do congresso (ordem decrescente)
+ZREVRANGE ranking:oficinas_populares 0 2 WITHSCORES
+# Resultado esperado:
+# 1) "oficina:2" -> "215"
+# 2) "oficina:4" -> "190"
+# 3) "oficina:1" -> "145"
